@@ -34,6 +34,7 @@ export class BackupOrchestrator {
   private inFlight = false;
   private activeJob: ActiveJobStatus | null = null;
   private currentPromise: Promise<BackupReceipt> | null = null;
+  public onTelemetryChange?: (immediate: boolean) => void;
 
   constructor(
     private readonly store: StorageStore,
@@ -102,6 +103,7 @@ export class BackupOrchestrator {
       totalBytes: 0,
       startedAt,
     };
+    this.onTelemetryChange?.(true);
 
     this.currentPromise = this.runPipeline({
       jobId,
@@ -170,7 +172,7 @@ export class BackupOrchestrator {
       this.updateActiveJob({
         phase: "hashing",
         message: "2/4 Computing MD5 and SHA-256 checksums of encrypted snapshot...",
-      });
+      }, true);
 
       const hashes = await this.supervisor.hashBackupStream(slug);
       if (hashes.totalBytes <= 0) {
@@ -195,7 +197,7 @@ export class BackupOrchestrator {
         message: `3/4 Streaming encrypted snapshot to ${gcsUri}...`,
         bytesUploaded: 0,
         totalBytes: sizeBytes,
-      });
+      }, true);
 
       const uploadWithTokenRefresh = async () => {
         const token = await this.tokenProvider.getAccessToken(sa);
@@ -226,7 +228,7 @@ export class BackupOrchestrator {
                 message: `3/4 Streaming encrypted snapshot to GCS (${pct}%)...`,
                 bytesUploaded,
                 totalBytes,
-              });
+              }, false);
             },
           });
         } catch (err) {
@@ -259,7 +261,7 @@ export class BackupOrchestrator {
                   message: `3/4 Streaming encrypted snapshot to GCS (${pct}%)...`,
                   bytesUploaded,
                   totalBytes,
-                });
+                }, false);
               },
             });
           }
@@ -282,7 +284,7 @@ export class BackupOrchestrator {
         message: "4/4 Verified in GCS. Applying local SD-card retention policy...",
         bytesUploaded: sizeBytes,
         totalBytes: sizeBytes,
-      });
+      }, true);
 
       const prunedSlugs = await this.applyLocalRetention(
         slug,
@@ -319,7 +321,7 @@ export class BackupOrchestrator {
         bytesUploaded: sizeBytes,
         totalBytes: sizeBytes,
         finishedAt,
-      });
+      }, true);
 
       this.logger.info("Archived and verified Home Assistant snapshot in GCS", {
         jobId: ctx.jobId,
@@ -365,7 +367,7 @@ export class BackupOrchestrator {
         message: `Backup failed: ${errorMessage}`,
         finishedAt,
         error: errorMessage,
-      });
+      }, true);
 
       if (ctx.trigger === "scheduled") {
         await this.supervisor.notifyFailure(
@@ -448,7 +450,10 @@ export class BackupOrchestrator {
     return deleted;
   }
 
-  private updateActiveJob(patch: Partial<ActiveJobStatus>): void {
+  private updateActiveJob(
+    patch: Partial<ActiveJobStatus>,
+    immediateTelemetry = false,
+  ): void {
     if (!this.activeJob) {
       return;
     }
@@ -456,5 +461,6 @@ export class BackupOrchestrator {
       ...this.activeJob,
       ...patch,
     };
+    this.onTelemetryChange?.(immediateTelemetry);
   }
 }

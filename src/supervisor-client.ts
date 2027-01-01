@@ -220,6 +220,31 @@ export class SupervisorClient {
     }
   }
 
+  async setEntityState(
+    entityId: string,
+    state: string,
+    attributes: Record<string, unknown>,
+  ): Promise<boolean> {
+    if (!this.token) {
+      return false;
+    }
+    if (!/^(sensor|binary_sensor)\.gcs_backup_[a-z0-9_]+$/.test(entityId)) {
+      throw new Error(`Invalid telemetry entity ID: "${entityId}"`);
+    }
+    try {
+      const res = await this.rawJsonRequest(
+        "POST",
+        `/core/api/states/${encodeURIComponent(entityId)}`,
+        { state, attributes },
+        10_000,
+      );
+      return res.statusCode >= 200 && res.statusCode < 300;
+    } catch {
+      // Best-effort telemetry: never crash or block backups if HA Core is restarting
+      return false;
+    }
+  }
+
   private assertToken(): void {
     if (!this.token) {
       throw new Error(

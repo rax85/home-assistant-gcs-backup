@@ -7,6 +7,7 @@ import {
 } from "./backup-orchestrator.js";
 import type { GcsTokenProvider } from "./gcs-auth.js";
 import { GcsHttpError, type GcsClient } from "./gcs-client.js";
+import type { HomeAssistantTelemetryPublisher } from "./ha-telemetry.js";
 import type { Logger } from "./logger.js";
 import { describeSchedule } from "./scheduler.js";
 import type { StorageStore } from "./storage.js";
@@ -66,6 +67,7 @@ export interface ServerDependencies {
   logger: Logger;
   publicDir: string;
   appVersion: string;
+  telemetry?: HomeAssistantTelemetryPublisher;
   allowedIps?: Set<string>;
   allowLocalhost?: boolean;
 }
@@ -265,6 +267,7 @@ async function handleRequest(
       const body = (await readJsonBody(req)) as unknown as ConfigUpdateInput;
       await deps.store.saveConfig(body);
       deps.tokenProvider.invalidate();
+      deps.telemetry?.notifyChange(true);
       sendJson(res, 200, {
         ok: true,
         config: deps.store.getPublicConfig(),
@@ -333,6 +336,7 @@ async function handleRequest(
           saved.serviceAccountJson === JSON.stringify(sa));
       if (matchesSaved) {
         await deps.store.markVerified(verifiedAt);
+        deps.telemetry?.notifyChange(true);
       }
 
       sendJson(res, 200, {

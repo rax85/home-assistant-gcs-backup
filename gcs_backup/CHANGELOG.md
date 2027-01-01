@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2
+
+- Added native Home Assistant dashboard entities (`sensor.gcs_backup_status`, `sensor.gcs_backup_last_snapshot`, and `binary_sensor.gcs_backup_problem`) optimized for visual Tile cards, updating live on backup/config events with a 60s HA Core restart heartbeat.
+
 ## 1.0.1
 
 - Added transparent Home Assistant Add-on Store presentation graphics (`icon.png` 128×128 and `logo.png` 512×512) and matching Ingress UI favicon.

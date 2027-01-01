@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { BackupOrchestrator } from "./backup-orchestrator.js";
 import { GcsTokenProvider } from "./gcs-auth.js";
 import { GcsClient } from "./gcs-client.js";
+import { HomeAssistantTelemetryPublisher } from "./ha-telemetry.js";
 import { Logger } from "./logger.js";
 import { BackupScheduler } from "./scheduler.js";
 import { createAddonServer } from "./server.js";
@@ -36,6 +37,16 @@ async function main(): Promise<void> {
     gcsClient,
     logger,
   );
+  const telemetry = new HomeAssistantTelemetryPublisher(
+    store,
+    orchestrator,
+    supervisor,
+    logger,
+    appVersion,
+  );
+  orchestrator.onTelemetryChange = (immediate) => {
+    telemetry.notifyChange(immediate);
+  };
   const scheduler = new BackupScheduler(store, orchestrator, logger);
 
   const server = createAddonServer({
@@ -46,6 +57,7 @@ async function main(): Promise<void> {
     logger,
     publicDir,
     appVersion,
+    telemetry,
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -57,6 +69,7 @@ async function main(): Promise<void> {
   });
 
   scheduler.start();
+  telemetry.start();
   logger.info("GCS Archival Snapshot Backup listening for Home Assistant Ingress", {
     port,
     version: appVersion,
@@ -71,6 +84,7 @@ async function main(): Promise<void> {
     shuttingDown = true;
     logger.info(`Received ${signal}, shutting down gracefully...`);
     scheduler.stop();
+    telemetry.stop();
     const forceTimer = setTimeout(() => {
       logger.warn("Graceful shutdown timed out; exiting.");
       process.exit(0);

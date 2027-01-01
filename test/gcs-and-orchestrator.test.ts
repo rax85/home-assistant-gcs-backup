@@ -8,6 +8,12 @@ import { after, before, describe, it } from "node:test";
 import { BackupOrchestrator } from "../src/backup-orchestrator.js";
 import { GCS_WRITE_SCOPE, GcsTokenProvider } from "../src/gcs-auth.js";
 import { GcsClient } from "../src/gcs-client.js";
+import {
+  GCS_BACKUP_LAST_SNAPSHOT_ENTITY,
+  GCS_BACKUP_PROBLEM_ENTITY,
+  GCS_BACKUP_STATUS_ENTITY,
+  HomeAssistantTelemetryPublisher,
+} from "../src/ha-telemetry.js";
 import { Logger } from "../src/logger.js";
 import { StorageStore } from "../src/storage.js";
 import { SupervisorClient } from "../src/supervisor-client.js";
@@ -65,6 +71,10 @@ describe("GCS auth, resumable uploads, and BackupOrchestrator", () => {
   >();
   const deletedSupervisorSlugs: string[] = [];
   const notifications: Array<{ title: string; message: string }> = [];
+  const publishedStates = new Map<
+    string,
+    { state: string; attributes: Record<string, unknown> }
+  >();
 
   before(async () => {
     // 1. Mock Google OAuth2 Token Server (verifies RS256 JWT signature!)
@@ -396,6 +406,23 @@ describe("GCS auth, resumable uploads, and BackupOrchestrator", () => {
         return;
       }
 
+      const stateMatch = /^\/core\/api\/states\/([^/]+)$/.exec(url.pathname);
+      if (req.method === "POST" && stateMatch) {
+        const entityId = decodeURIComponent(stateMatch[1]!);
+        const chunks: Buffer[] = [];
+        req.on("data", (c: Buffer) => chunks.push(c));
+        req.on("end", () => {
+          const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+            state: string;
+            attributes: Record<string, unknown>;
+          };
+          publishedStates.set(entityId, parsed);
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ entity_id: entityId, ...parsed }));
+        });
+        return;
+      }
+
       res.writeHead(404);
       res.end();
     });
@@ -674,6 +701,94 @@ describe("GCS auth, resumable uploads, and BackupOrchestrator", () => {
         `bytes 0-${512 * 1024 - 1}/${512 * 1024}`,
       ]);
     } finally {
+      await fs.rm(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("publishes Visual-UI dashboard entities to Home Assistant across setup, verified snapshot, and failure", async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "ha-gcs-tele-"));
+    try {
+      publishedStates.clear();
+      const store = new StorageStore(tmpDir);
+      await store.init();
+      const supervisor = new SupervisorClient({
+        baseUrl: supervisorUrl,
+        token: "test-supervisor-token",
+      });
+      const tokenProvider = new GcsTokenProvider({ tokenEndpointOverride: oauthUrl });
+      const gcsClient = new GcsClient({ apiBaseUrlOverride: gcsUrl });
+      const logger = new Logger("error");
+      const orchestrator = new BackupOrchestrator(
+        store,
+        supervisor,
+        tokenProvider,
+        gcsClient,
+        logger,
+      );
+      const telemetry = new HomeAssistantTelemetryPublisher(
+        store,
+        orchestrator,
+        supervisor,
+        logger,
+        "1.0.2",
+        60_000,
+        0,
+      );
+      orchestrator.onTelemetryChange = (immediate) => telemetry.notifyChange(immediate);
+
+      // 1. Unconfigured initial state
+      await telemetry.publishNow();
+      assert.equal(publishedStates.get(GCS_BACKUP_STATUS_ENTITY)?.state, "Setup Required");
+      assert.equal(publishedStates.get(GCS_BACKUP_LAST_SNAPSHOT_ENTITY)?.state, "unknown");
+      assert.equal(publishedStates.get(GCS_BACKUP_PROBLEM_ENTITY)?.state, "on");
+
+      // 2. Save valid config -> Ready
+      await store.saveConfig({
+        bucketName: "test-ha-backups",
+        objectPrefix: "ha/",
+        storageClass: "ARCHIVE",
+        serviceAccountJson: saJson,
+        backupPassword: "my-very-strong-password-456",
+        excludeDatabase: true,
+        localRetentionCount: 1,
+        schedule: "manual",
+      });
+      await telemetry.publishNow();
+      assert.equal(publishedStates.get(GCS_BACKUP_STATUS_ENTITY)?.state, "Ready · 0 snapshots");
+      assert.equal(publishedStates.get(GCS_BACKUP_PROBLEM_ENTITY)?.state, "off");
+
+      // 3. Successful verified snapshot
+      nextCreateProtected = true;
+      nextBackupPayload = crypto.randomBytes(64 * 1024);
+      orchestrator.startBackup({ trigger: "manual", note: "Added dashboard tiles" });
+      await orchestrator.waitForIdle();
+      await telemetry.publishNow();
+
+      assert.equal(publishedStates.get(GCS_BACKUP_STATUS_ENTITY)?.state, "Verified · 1 snapshot");
+      assert.equal(
+        publishedStates.get(GCS_BACKUP_STATUS_ENTITY)?.attributes.last_snapshot_note,
+        "Added dashboard tiles",
+      );
+      assert.equal(
+        publishedStates.get(GCS_BACKUP_LAST_SNAPSHOT_ENTITY)?.attributes.device_class,
+        "timestamp",
+      );
+      assert.notEqual(
+        publishedStates.get(GCS_BACKUP_LAST_SNAPSHOT_ENTITY)?.state,
+        "unknown",
+      );
+      assert.equal(publishedStates.get(GCS_BACKUP_PROBLEM_ENTITY)?.state, "off");
+
+      // 4. Failed snapshot flips status to Failed and problem to on
+      nextCreateProtected = false;
+      orchestrator.startBackup({ trigger: "manual", note: "Should fail" });
+      await orchestrator.waitForIdle();
+      await telemetry.publishNow();
+
+      assert.equal(publishedStates.get(GCS_BACKUP_STATUS_ENTITY)?.state, "Failed");
+      assert.equal(publishedStates.get(GCS_BACKUP_PROBLEM_ENTITY)?.state, "on");
+    } finally {
+      nextCreateProtected = true;
       await fs.rm(tmpDir, { recursive: true, force: true });
     }
   });
