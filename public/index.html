@@ -1,0 +1,429 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light dark">
+  <title>GCS Archival Snapshot Backup</title>
+  <link rel="icon" type="image/svg+xml" href="./favicon.svg">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand-row">
+        <img src="./favicon.svg" alt="" width="40" height="40" class="brand-icon">
+        <div>
+          <h1>GCS Archival Snapshot Backup</h1>
+          <p class="subtitle">Encrypted, history-free Home Assistant snapshots to a write-only Google Cloud Storage vault</p>
+        </div>
+      </div>
+      <div class="header-badges">
+        <span id="readiness-badge" class="badge badge-warn">Setup Required</span>
+        <span id="version-badge" class="badge badge-neutral">v1.0.0</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Active Job / Global Status Banner -->
+    <section id="job-section" class="card card-status" aria-labelledby="job-heading" hidden>
+      <div class="section-header">
+        <h2 id="job-heading">Active Snapshot Job</h2>
+        <span id="job-phase-badge" class="badge badge-info">Running</span>
+      </div>
+      <p id="job-message" role="status" aria-live="polite" class="job-message"></p>
+      <div class="progress-wrap">
+        <label for="job-progress" class="visually-hidden">Upload progress</label>
+        <progress id="job-progress" max="100" value="0"></progress>
+        <span id="job-bytes" class="hint-inline"></span>
+      </div>
+    </section>
+
+    <!-- Card 1: Snapshot & Archive Now -->
+    <section class="card" aria-labelledby="snapshot-heading">
+      <div class="section-header">
+        <h2 id="snapshot-heading">Snapshot &amp; Archive to GCS</h2>
+        <span id="schedule-summary" class="hint-inline">Schedule: Manual on-demand only</span>
+      </div>
+      <p class="card-intro">
+        Creates a locally encrypted Home Assistant snapshot via Supervisor, verifies its encryption and MD5/SHA-256 checksums, and streams it directly to your write-only GCS bucket.
+      </p>
+
+      <form id="backup-form" action="./api/backups/run" method="POST" aria-labelledby="snapshot-heading">
+        <div class="field">
+          <label for="snapshot-note">Snapshot Note (optional)</label>
+          <span id="snapshot-note-hint" class="hint">Describe what changed (e.g., Added Zooz bathroom switches &amp; Alarmo). Included in the GCS filename and metadata.</span>
+          <input
+            type="text"
+            id="snapshot-note"
+            name="note"
+            maxlength="120"
+            enterkeyhint="done"
+            aria-describedby="snapshot-note-hint"
+            placeholder="e.g., Configured Zooz ZSE44 sensors and Matter Hub"
+          >
+        </div>
+
+        <div class="checkbox-field">
+          <input type="checkbox" id="run-exclude-db" name="excludeDatabase" checked>
+          <label for="run-exclude-db">
+            Exclude historical sensor database (<code>home-assistant_v2.db</code>)
+            <span class="checkbox-desc">Keeps snapshots ~15–50 MB and fast while preserving all settings, automations, Device/Area registries, Z-Wave S2 keys, Matter Hub bridges, and add-ons.</span>
+          </label>
+        </div>
+
+        <div class="actions-row">
+          <button type="submit" id="run-backup-btn" class="btn btn-primary" disabled>
+            Snapshot &amp; Archive to GCS
+          </button>
+          <span id="run-disabled-hint" class="hint-inline">Save valid GCS credentials and encryption password below to enable backups.</span>
+        </div>
+        <div id="backup-feedback" class="banner" role="status" aria-live="polite" hidden></div>
+      </form>
+    </section>
+
+    <!-- Card 2: Step-by-Step GCP & Restore Setup Guide -->
+    <section class="card" aria-labelledby="guide-heading">
+      <details id="setup-guide" open>
+        <summary class="guide-summary">
+          <span id="guide-heading" class="guide-title">Step-by-Step GCP Setup &amp; SD-Card Recovery Guide</span>
+          <span class="guide-subtitle">Create a dedicated write-only archival bucket isolated from your other buckets (like photos)</span>
+        </summary>
+
+        <div class="guide-body">
+          <div class="callout callout-security">
+            <strong>Security architecture:</strong> Grant the Service Account <strong>only</strong> <code>roles/storage.objectCreator</code> on a <em>separate</em> bucket created just for Home Assistant. Even if your Raspberry Pi were compromised, that key <strong>cannot list, read, overwrite, or delete</strong> any previous Home Assistant backup — and has zero access to your photo archive bucket.
+          </div>
+
+          <ol class="setup-steps">
+            <li>
+              <h3>1. Create a dedicated GCS archival bucket in your GCP project</h3>
+              <p>
+                Keep Home Assistant backups in their own bucket (for example, <code>YOUR_PROJECT_ID-ha-backups</code>) so bucket-level IAM completely isolates them from your photographs bucket.
+              </p>
+              <p class="step-label"><strong>Option A — <code>gcloud</code> CLI (fastest):</strong></p>
+              <figure class="code-figure">
+                <figcaption id="cmd-bucket-caption">Create dedicated ARCHIVE bucket with uniform access and public access prevention</figcaption>
+                <div class="code-wrap">
+                  <pre role="region" aria-labelledby="cmd-bucket-caption" tabindex="0"><code>PROJECT_ID="YOUR_PROJECT_ID"
+BUCKET_NAME="${PROJECT_ID}-ha-backups"
+REGION="us-central1"
+
+gcloud storage buckets create "gs://${BUCKET_NAME}" \
+  --project="${PROJECT_ID}" \
+  --location="${REGION}" \
+  --default-storage-class=ARCHIVE \
+  --uniform-bucket-level-access \
+  --public-access-prevention</code></pre>
+                  <button type="button" class="btn btn-copy" data-copy-target="prev">Copy</button>
+                </div>
+              </figure>
+              <p class="step-label"><strong>Option B — GCP Console:</strong> Open <strong>Cloud Storage → Buckets → Create</strong>, pick a globally unique name, choose a single region (e.g., <code>us-central1</code>), select default storage class <strong>Archive</strong> (or <strong>Coldline</strong>), keep <strong>Uniform</strong> access control and <strong>Enforce public access prevention</strong> enabled, then click <strong>Create</strong>.</p>
+              <p class="step-label"><strong>Optional server-side retention:</strong> Because this add-on is write-only in GCS, configure a bucket <strong>Lifecycle rule</strong> (Delete objects older than e.g. <code>730</code> days) inside GCP so old snapshots age out safely on Google's side.</p>
+              <figure class="code-figure">
+                <figcaption id="cmd-lifecycle-caption">Optional: auto-delete snapshots older than 730 days via server-side GCS Lifecycle</figcaption>
+                <div class="code-wrap">
+                  <pre role="region" aria-labelledby="cmd-lifecycle-caption" tabindex="0"><code>cat &lt;&lt;'EOF' &gt; /tmp/ha-lifecycle.json
+{"rule":[{"action":{"type":"Delete"},"condition":{"age":730}}]}
+EOF
+gcloud storage buckets update "gs://${BUCKET_NAME}" \
+  --lifecycle-file=/tmp/ha-lifecycle.json
+rm -f /tmp/ha-lifecycle.json</code></pre>
+                  <button type="button" class="btn btn-copy" data-copy-target="prev">Copy</button>
+                </div>
+              </figure>
+            </li>
+
+            <li>
+              <h3>2. Create a write-only Service Account (<code>roles/storage.objectCreator</code>)</h3>
+              <p>
+                Create a dedicated Service Account with <strong>no project-wide roles</strong> and bind <code>roles/storage.objectCreator</code> strictly to your new Home Assistant bucket.
+              </p>
+              <p class="step-label"><strong>Option A — <code>gcloud</code> CLI:</strong></p>
+              <figure class="code-figure">
+                <figcaption id="cmd-sa-caption">Create Service Account, grant write-only objectCreator on the backup bucket, and export JSON key</figcaption>
+                <div class="code-wrap">
+                  <pre role="region" aria-labelledby="cmd-sa-caption" tabindex="0"><code>SA_NAME="ha-gcs-backup"
+SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
+
+gcloud iam service-accounts create "${SA_NAME}" \
+  --project="${PROJECT_ID}" \
+  --display-name="Home Assistant Write-Only GCS Backup"
+
+gcloud storage buckets add-iam-policy-binding "gs://${BUCKET_NAME}" \
+  --member="serviceAccount:${SA_EMAIL}" \
+  --role="roles/storage.objectCreator"
+
+gcloud iam service-accounts keys create ha-gcs-backup-key.json \
+  --project="${PROJECT_ID}" \
+  --iam-account="${SA_EMAIL}"</code></pre>
+                  <button type="button" class="btn btn-copy" data-copy-target="prev">Copy</button>
+                </div>
+              </figure>
+              <p class="step-label"><strong>Option B — GCP Console:</strong></p>
+              <ul class="console-list">
+                <li>Go to <strong>IAM &amp; Admin → Service Accounts → Create Service Account</strong>, name it <code>ha-gcs-backup</code>, and click <strong>Done</strong> (skip granting any project-level role).</li>
+                <li>Open your new backup bucket → <strong>Permissions → Grant Access</strong> → paste the Service Account email → assign role <strong>Storage Object Creator</strong> (<code>roles/storage.objectCreator</code>) → <strong>Save</strong>.</li>
+                <li>Return to the Service Account → <strong>Keys → Add Key → Create new key → JSON</strong> to download the <code>.json</code> key file.</li>
+              </ul>
+              <p class="hint-note">
+                After pasting or loading <code>ha-gcs-backup-key.json</code> below and clicking <strong>Save Configuration</strong>, permanently delete the downloaded key file from your computer (e.g., <code>rm -f ha-gcs-backup-key.json</code>).
+              </p>
+            </li>
+
+            <li>
+              <h3>3. Choose a strong Backup Encryption Password and save it in your password manager</h3>
+              <p>
+                Home Assistant Supervisor encrypts every snapshot <code>.tar</code> locally before a single byte leaves your Pi. Save your encryption password (at least 12 characters) in your password manager — you will need it when restoring onto a new SD card.
+              </p>
+            </li>
+
+            <li>
+              <h3>4. How to restore if your Raspberry Pi SD card dies</h3>
+              <ol class="recovery-list">
+                <li>Flash a fresh <strong>Home Assistant OS</strong> image onto a new SD card or SSD and boot your Raspberry Pi.</li>
+                <li>On your laptop, open <code>https://console.cloud.google.com/storage/browser</code>, open your Home Assistant backup bucket, and download the newest <code>ha-snapshot-*.tar</code> file.</li>
+                <li>On Home Assistant's first-boot onboarding screen, click <strong>Restore from Backup</strong> and upload that <code>.tar</code> file.</li>
+                <li>Enter your <strong>Backup Encryption Password</strong>. All configurations, automations, Device/Area registries, Z-Wave JS UI keys, Matter Hub bridges, and add-on settings are restored automatically.</li>
+              </ol>
+            </li>
+          </ol>
+        </div>
+      </details>
+    </section>
+
+    <!-- Card 3: Credentials, Bucket & Retention Configuration -->
+    <section class="card" aria-labelledby="config-heading">
+      <div class="section-header">
+        <h2 id="config-heading">Credentials, Bucket &amp; Retention Settings</h2>
+        <span id="verified-timestamp" class="hint-inline"></span>
+      </div>
+
+      <form id="config-form" action="./api/config" method="POST" aria-labelledby="config-heading" novalidate>
+        <fieldset class="fieldset">
+          <legend>Google Cloud Storage Destination</legend>
+
+          <div class="field">
+            <label for="bucket-name">GCS Bucket Name <span aria-hidden="true">*</span></label>
+            <span id="bucket-name-hint" class="hint">3–222 lowercase letters, numbers, hyphens, dots, or underscores (no <code>gs://</code> needed).</span>
+            <input
+              type="text"
+              id="bucket-name"
+              name="bucketName"
+              required
+              pattern="[a-z0-9][a-z0-9._\-]{1,220}[a-z0-9]"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="next"
+              aria-describedby="bucket-name-hint"
+              data-error="bucket-name-error"
+              placeholder="my-project-ha-backups"
+            >
+            <div id="bucket-name-error" class="error-msg">
+              <span role="img" aria-label="Error">⚠</span> Enter a valid lowercase GCS bucket name (e.g., my-project-ha-backups).
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="object-prefix">Object Key Prefix (optional)</label>
+            <span id="object-prefix-hint" class="hint">Optional folder prefix inside the bucket (e.g., <code>home-assistant/</code>). Leave blank for bucket root.</span>
+            <input
+              type="text"
+              id="object-prefix"
+              name="objectPrefix"
+              maxlength="200"
+              autocomplete="off"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              enterkeyhint="next"
+              aria-describedby="object-prefix-hint"
+              data-error="object-prefix-error"
+              placeholder="home-assistant/"
+            >
+            <div id="object-prefix-error" class="error-msg">
+              <span role="img" aria-label="Error">⚠</span> Prefix cannot contain <code>..</code> or backslashes.
+            </div>
+          </div>
+
+          <fieldset class="fieldset-nested">
+            <legend>GCS Storage Class</legend>
+            <span class="hint">Choose <strong>Bucket default</strong> to inherit the storage class you configured on the bucket (recommended).</span>
+            <div class="radio-group">
+              <label class="radio-option">
+                <input type="radio" name="storageClass" value="DEFAULT" checked>
+                <span>Bucket default (Recommended)</span>
+              </label>
+              <label class="radio-option">
+                <input type="radio" name="storageClass" value="ARCHIVE">
+                <span>ARCHIVE (365-day min)</span>
+              </label>
+              <label class="radio-option">
+                <input type="radio" name="storageClass" value="COLDLINE">
+                <span>COLDLINE (90-day min)</span>
+              </label>
+              <label class="radio-option">
+                <input type="radio" name="storageClass" value="NEARLINE">
+                <span>NEARLINE (30-day min)</span>
+              </label>
+              <label class="radio-option">
+                <input type="radio" name="storageClass" value="STANDARD">
+                <span>STANDARD</span>
+              </label>
+            </div>
+          </fieldset>
+        </fieldset>
+
+        <fieldset class="fieldset">
+          <legend>Credentials &amp; Encryption (Write-Only Storage)</legend>
+
+          <div class="field">
+            <label for="service-account-json">GCP Service Account Key JSON <span id="sa-required-mark" aria-hidden="true">*</span></label>
+            <span id="sa-hint" class="hint">
+              Paste the contents of your downloaded <code>.json</code> key file or load it locally using the file picker below. Stored with mode <code>0600</code> inside <code>/data</code> and never sent back to the browser.
+            </span>
+            <div id="sa-saved-banner" class="saved-secret-pill" hidden></div>
+            <div class="file-load-row">
+              <label for="sa-file-input" class="btn btn-secondary btn-file">Load from local .json file</label>
+              <input type="file" id="sa-file-input" accept=".json,application/json" class="visually-hidden">
+              <span id="sa-file-name" class="hint-inline">No file loaded</span>
+            </div>
+            <textarea
+              id="service-account-json"
+              name="serviceAccountJson"
+              rows="6"
+              autocorrect="off"
+              autocapitalize="none"
+              spellcheck="false"
+              aria-describedby="sa-hint"
+              data-error="sa-error"
+              placeholder='{"type": "service_account", "project_id": "...", "private_key": "-----BEGIN PRIVATE KEY-----\n...", "client_email": "ha-gcs-backup@....iam.gserviceaccount.com", "token_uri": "https://oauth2.googleapis.com/token"}'
+            ></textarea>
+            <div id="sa-error" class="error-msg">
+              <span role="img" aria-label="Error">⚠</span> Paste a valid GCP Service Account JSON key with an RSA private_key and standard Google token_uri.
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="backup-password">Backup Encryption Password <span id="pw-required-mark" aria-hidden="true">*</span></label>
+            <span id="pw-hint" class="hint">
+              Minimum 12 characters. Passed to Home Assistant Supervisor to encrypt every snapshot locally before upload. Store a copy in your password manager.
+            </span>
+            <div id="pw-saved-banner" class="saved-secret-pill" hidden></div>
+            <div class="password-row">
+              <input
+                type="password"
+                id="backup-password"
+                name="backupPassword"
+                minlength="12"
+                maxlength="256"
+                autocomplete="new-password"
+                enterkeyhint="done"
+                aria-describedby="pw-hint"
+                data-error="pw-error"
+              >
+              <button
+                type="button"
+                id="toggle-password"
+                class="btn btn-secondary"
+                aria-pressed="false"
+                aria-describedby="toggle-password-warning"
+              >Show</button>
+              <span id="toggle-password-warning" class="visually-hidden">Warning: reveals the backup encryption password on screen.</span>
+            </div>
+            <div id="pw-error" class="error-msg">
+              <span role="img" aria-label="Error">⚠</span> Enter an encryption password of at least 12 characters.
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="fieldset">
+          <legend>Snapshot Defaults, Local SD-Card Retention &amp; Schedule</legend>
+
+          <div class="checkbox-field">
+            <input type="checkbox" id="cfg-exclude-db" name="excludeDatabase" checked>
+            <label for="cfg-exclude-db">
+              Exclude historical sensor database (<code>home-assistant_v2.db</code>) by default
+            </label>
+          </div>
+
+          <div class="field">
+            <label for="local-retention">Local SD-Card Retention (after verified GCS upload)</label>
+            <span id="local-retention-hint" class="hint">
+              Applies <strong>only</strong> to snapshots created by this add-on; unrelated manual Home Assistant backups are never touched.
+            </span>
+            <select id="local-retention" name="localRetentionCount" aria-describedby="local-retention-hint">
+              <option value="1">Keep latest 1 local snapshot (Recommended)</option>
+              <option value="2">Keep latest 2 local snapshots</option>
+              <option value="3">Keep latest 3 local snapshots</option>
+              <option value="0">Delete local .tar immediately after GCS verification (0 kept)</option>
+              <option value="-1">Never auto-delete local snapshots</option>
+            </select>
+          </div>
+
+          <fieldset class="fieldset-nested">
+            <legend>Automatic Safety Schedule</legend>
+            <div class="radio-group">
+              <label class="radio-option">
+                <input type="radio" name="schedule" value="manual" checked>
+                <span>Manual on-demand only (Recommended)</span>
+              </label>
+              <label class="radio-option">
+                <input type="radio" name="schedule" value="weekly">
+                <span>Weekly safety snapshot (Sundays 03:00)</span>
+              </label>
+              <label class="radio-option">
+                <input type="radio" name="schedule" value="monthly">
+                <span>Monthly safety snapshot (1st of month 03:00)</span>
+              </label>
+            </div>
+          </fieldset>
+        </fieldset>
+
+        <div class="actions-row">
+          <button type="button" id="verify-btn" class="btn btn-secondary">
+            Verify Credentials &amp; Write Access
+          </button>
+          <button type="submit" id="save-config-btn" class="btn btn-primary">
+            Save Configuration
+          </button>
+        </div>
+        <div id="config-feedback" class="banner" role="status" aria-live="polite" hidden></div>
+      </form>
+    </section>
+
+    <!-- Card 4: Archived Snapshot Receipts -->
+    <section class="card" aria-labelledby="receipts-heading">
+      <div class="section-header">
+        <h2 id="receipts-heading">Archived Snapshot Receipts</h2>
+        <span id="receipts-count" class="hint-inline">0 snapshots</span>
+      </div>
+      <p id="receipts-empty" class="empty-state">
+        No snapshots archived yet. Complete setup above and click <strong>Snapshot &amp; Archive to GCS</strong> whenever you modify your Home Assistant setup.
+      </p>
+      <div id="receipts-table-wrap" class="table-wrap" hidden>
+        <table class="receipts-table">
+          <thead>
+            <tr>
+              <th scope="col">Date &amp; Trigger</th>
+              <th scope="col">Note &amp; GCS URI</th>
+              <th scope="col">Size &amp; Checksums</th>
+              <th scope="col">Local SD Copy</th>
+              <th scope="col">Status</th>
+            </tr>
+          </thead>
+          <tbody id="receipts-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="app-footer">
+    <p>Hardened zero-dependency add-on &middot; Ingress-only &middot; Write-only GCS (<code>roles/storage.objectCreator</code>)</p>
+  </footer>
+</body>
+</html>

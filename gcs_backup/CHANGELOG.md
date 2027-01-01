@@ -1,0 +1,8 @@
+# Changelog
+
+## 1.0.0
+
+- Initial hardened release (`ghcr.io/rax85/home-assistant-gcs-backup-addon`).
+- On-demand and optional weekly/monthly encrypted, database-free (`homeassistant_exclude_database: true`) Home Assistant snapshots streamed directly to write-only Google Cloud Storage (`roles/storage.objectCreator`, `ifGenerationMatch=0`, server-enforced `md5Hash`).
+- Built-in Ingress-only Web UI with Credentials & Bucket setup form, zero-object GCS write verification, step-by-step GCP & SD-card recovery instructions, configurable local retention, and snapshot receipt history.
+- Zero external runtime npm dependencies, non-root `UID 10001`, strict `apparmor.txt`, and multi-arch (`aarch64`, `amd64`) GHCR images.

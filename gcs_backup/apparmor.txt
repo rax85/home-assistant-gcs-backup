@@ -1,0 +1,68 @@
+#include <tunables/global>
+
+profile gcs_backup flags=(attach_disconnected,mediate_deleted) {
+  #include <abstractions/base>
+  #include <abstractions/nameservice>
+
+  # Base file & signal permissions for s6-overlay, bashio, su-exec, and Node.js
+  file,
+  signal (send) set=(kill,term,int,hup,cont,usr1,usr2),
+  signal (receive),
+
+  # S6-Overlay v3 & entrypoint execution
+  /init ix,
+  /docker-entrypoint.sh rix,
+  /bin/** ix,
+  /sbin/** ix,
+  /usr/bin/** ix,
+  /usr/local/bin/node rmix,
+  /app/** r,
+  /data/** rwk,
+  /run/{s6,s6-rc*,service}/** rwix,
+  /package/** ix,
+  /command/** ix,
+  /etc/s6-overlay/** rwix,
+  /usr/lib/bashio/** ix,
+
+  # Minimal capabilities needed ONLY during s6 init & su-exec privilege drop to user gcsbackup
+  capability setuid,
+  capability setgid,
+  capability chown,
+  capability fowner,
+  capability fsetid,
+  capability dac_override,
+  capability kill,
+
+  # Network families required for Supervisor HTTP, GCS HTTPS, DNS resolution, and local Unix sockets
+  network inet stream,
+  network inet6 stream,
+  network inet dgram,
+  network inet6 dgram,
+  network unix stream,
+  network unix dgram,
+
+  # Block raw packet sniffing / spoofing sockets
+  deny network raw,
+  deny network packet,
+
+  # Enforce immutable runtime binaries & application code (even prior to root drop)
+  deny /docker-entrypoint.sh wl,
+  deny /app/** wl,
+  deny /bin/** wl,
+  deny /sbin/** wl,
+  deny /usr/** wl,
+  deny /lib/** wl,
+  deny /package/** wl,
+  deny /command/** wl,
+  deny /etc/passwd wl,
+  deny /etc/shadow rwklx,
+
+  # Block sensitive kernel /proc and /sys surfaces
+  deny /proc/kcore rwklx,
+  deny /proc/kmem rwklx,
+  deny /proc/mem rwklx,
+  deny /proc/sysrq-trigger rwklx,
+  deny /proc/sys/** wklx,
+  deny /sys/firmware/** rwklx,
+  deny /sys/kernel/** rwklx,
+}

@@ -1,0 +1,220 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (e.g., 1.0.0); defaults to gcs_backup/config.yaml version'
+        required: false
+        type: string
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.repository == 'rax85/home-assistant-gcs-backup'
+    name: Verify Release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      is-prerelease: ${{ steps.ver.outputs.is-prerelease }}
+      is-tag-push: ${{ steps.ver.outputs.is-tag-push }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+
+      - name: Determine Release Version & Validate Metadata
+        id: ver
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+          REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib, re, yaml
+
+          pkg = json.loads(pathlib.Path("package.json").read_text())
+          assert pkg.get("dependencies", {}) == {}, f"Expected zero runtime dependencies, got {pkg.get('dependencies')}"
+
+          repo = yaml.safe_load(pathlib.Path("repository.yaml").read_text())
+          assert isinstance(repo, dict) and repo.get("name"), "Invalid repository.yaml"
+
+          cfg = yaml.safe_load(pathlib.Path("gcs_backup/config.yaml").read_text())
+          assert isinstance(cfg, dict), "Invalid gcs_backup/config.yaml"
+          assert cfg["slug"] == "gcs_backup", f"Unexpected slug: {cfg['slug']}"
+          assert cfg["image"] == "ghcr.io/rax85/home-assistant-gcs-backup-addon", f"Unexpected image: {cfg['image']}"
+          assert cfg.get("host_network") is False, "host_network must be false"
+          assert cfg.get("hassio_api") is True, "hassio_api must be true"
+          assert cfg.get("hassio_role") == "backup", "hassio_role must be backup"
+          assert cfg.get("ingress") is True, "ingress must be true"
+          assert "ports" not in cfg, "Add-on must be Ingress-only (no ports)"
+
+          apparmor = pathlib.Path("gcs_backup/apparmor.txt").read_text()
+          profiles = [m.group(1) for line in apparmor.splitlines() if (m := re.match(r"^profile ([^ ]+).*$", line))]
+          assert profiles == ["gcs_backup"], f"Expected single profile 'gcs_backup', got {profiles}"
+
+          is_tag_push = os.environ.get("REF_TYPE") == "tag"
+          version = os.environ.get("INPUT_VERSION", "").strip()
+          if not version and is_tag_push:
+              version = os.environ["REF_NAME"].lstrip("v")
+          if not version:
+              version = str(cfg["version"]).strip()
+
+          assert re.match(r"^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$", version), f"Invalid version: {version}"
+          is_prerelease = "-" in version
+
+          if is_tag_push and not is_prerelease:
+              assert str(cfg["version"]).strip() == version, (
+                  f"Tag version {version} does not match gcs_backup/config.yaml version {cfg['version']}"
+              )
+
+          with open(os.environ["GITHUB_OUTPUT"], "a") as out:
+              out.write(f"version={version}\n")
+              out.write(f"is-prerelease={'true' if is_prerelease else 'false'}\n")
+              out.write(f"is-tag-push={'true' if is_tag_push else 'false'}\n")
+          print(f"Release version: {version} (prerelease={is_prerelease}, tag_push={is_tag_push})")
+          PY
+
+      - name: Setup Node 22
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install Dev Dependencies
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Typecheck & Test
+        run: npm run typecheck && npm test
+
+      - name: Runtime HTTP Smoke Test
+        run: |
+          TMP_DATA="$(mktemp -d)"
+          DATA_DIR="$TMP_DATA" PUBLIC_DIR="$PWD/public" INGRESS_PORT=18099 ALLOW_LOCALHOST=true node dist/index.js &
+          SERVER_PID=$!
+          trap 'kill "$SERVER_PID" 2>/dev/null || true; rm -rf "$TMP_DATA"' EXIT
+          for i in $(seq 1 20); do
+            if curl -fsS http://127.0.0.1:18099/api/health >/dev/null 2>&1; then
+              break
+            fi
+            sleep 0.25
+          done
+          curl -fsS http://127.0.0.1:18099/api/health
+          curl -fsS http://127.0.0.1:18099/ | grep -q "GCS Archival Snapshot Backup"
+
+  docker:
+    name: Build & Push Multi-Arch GHCR Image
+    runs-on: ubuntu-24.04-arm
+    needs: [verify]
+    permissions:
+      packages: write
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compute Docker Tags
+        id: tags
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+          IS_PRERELEASE: ${{ needs.verify.outputs.is-prerelease }}
+        run: |
+          {
+            echo "tags<<EOF"
+            echo "ghcr.io/rax85/home-assistant-gcs-backup-addon:${VERSION}"
+            if [ "$IS_PRERELEASE" != "true" ]; then
+              echo "ghcr.io/rax85/home-assistant-gcs-backup-addon:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and Push Multi-Arch Image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: |
+            PACKAGE_VERSION=${{ needs.verify.outputs.version }}
+          tags: ${{ steps.tags.outputs.tags }}
+
+  publish-release:
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    needs: [verify, docker]
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Sync Add-on Version (workflow_dispatch stable only) & Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          IS_PRERELEASE: ${{ needs.verify.outputs.is-prerelease }}
+          IS_TAG_PUSH: ${{ needs.verify.outputs.is-tag-push }}
+        run: |
+          if [ "$IS_TAG_PUSH" != "true" ] && [ "$IS_PRERELEASE" != "true" ]; then
+            node -e '
+              const fs = require("node:fs");
+              const version = process.env.RELEASE_VERSION;
+              const path = "gcs_backup/config.yaml";
+              const current = fs.readFileSync(path, "utf8");
+              const updated = current.replace(/^version:\s*".*"$/m, `version: "${version}"`);
+              if (updated === current && !current.includes(`version: "${version}"`)) {
+                throw new Error("Could not find version field in gcs_backup/config.yaml");
+              }
+              fs.writeFileSync(path, updated);
+            '
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git add gcs_backup/config.yaml
+            if ! git diff --cached --quiet; then
+              git commit -m "chore(addon): release gcs_backup ${RELEASE_VERSION} [skip ci]"
+              git pull --rebase origin main
+              git push origin main
+            fi
+          fi
+
+          if ! git rev-parse -q --verify "refs/tags/v${RELEASE_VERSION}" >/dev/null; then
+            git config user.name "github-actions[bot]"
+            git config user.email "github-actions[bot]@users.noreply.github.com"
+            git tag -a "v${RELEASE_VERSION}" -m "Release v${RELEASE_VERSION}"
+            git push origin "v${RELEASE_VERSION}"
+          fi
+
+          if ! gh release view "v${RELEASE_VERSION}" >/dev/null 2>&1; then
+            PRERELEASE_ARGS=""
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              PRERELEASE_ARGS="--prerelease"
+            fi
+            gh release create "v${RELEASE_VERSION}" \
+              --title "v${RELEASE_VERSION}" \
+              --generate-notes \
+              $PRERELEASE_ARGS
+          fi
