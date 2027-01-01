@@ -1,6 +1,6 @@
 {
   "name": "home-assistant-gcs-backup",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "Hardened Home Assistant add-on for write-only Google Cloud Storage archival config snapshots",

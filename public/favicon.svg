@@ -1,6 +1,14 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <rect width="64" height="64" rx="14" fill="#0b57d0"/>
-  <path d="M22 44h22a9 9 0 0 0 1.4-17.9A13 13 0 0 0 20.5 23a10 10 0 0 0 1.5 21Z" fill="none" stroke="#ffffff" stroke-width="3.5" stroke-linejoin="round"/>
-  <rect x="26" y="33" width="12" height="10" rx="2" fill="#ffffff"/>
-  <path d="M29 33v-3a3 3 0 0 1 6 0v3" fill="none" stroke="#ffffff" stroke-width="2.5" stroke-linecap="round"/>
+  <defs>
+    <linearGradient id="ha-gcs-grad" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#2b8cff"/>
+      <stop offset="100%" stop-color="#0b57d0"/>
+    </linearGradient>
+  </defs>
+  <path d="M29.3 3.4a4 4 0 0 1 5.4 0l25.1 23.8A5.5 5.5 0 0 1 61.5 31.2V56a5.5 5.5 0 0 1-5.5 5.5H8A5.5 5.5 0 0 1 2.5 56V31.2a5.5 5.5 0 0 1 1.7-4Z" fill="url(#ha-gcs-grad)"/>
+  <path d="M18.5 50.2h27a7.5 7.5 0 0 0 1.4-14.9 8.3 8.3 0 0 0-8-6.4 11.4 11.4 0 0 0-21.3 4.1 8.3 8.3 0 0 0 .9 17.2Z" fill="#ffffff"/>
+  <path d="M27.4 37.8v-2.4a4.6 4.6 0 0 1 9.2 0v2.4h-2v-2.4a2.6 2.6 0 0 0-5.2 0v2.4Z" fill="#0b57d0"/>
+  <rect x="25.5" y="37.5" width="13" height="10" rx="1.8" fill="#0b57d0"/>
+  <circle cx="32" cy="41.6" r="1.4" fill="#ffffff"/>
+  <path d="M31.2 42.1h1.6l.4 3.3h-2.4Z" fill="#ffffff"/>
 </svg>

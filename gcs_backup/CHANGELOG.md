@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.1
+
+- Added transparent Home Assistant Add-on Store presentation graphics (`icon.png` 128×128 and `logo.png` 512×512) and matching Ingress UI favicon.
+- Added CI/Release validation checks for `icon.png` and `logo.png`.
+
 ## 1.0.0
 
 - Initial hardened release (`ghcr.io/rax85/home-assistant-gcs-backup-addon`).

@@ -1,4 +1,4 @@
-version: "1.0.0"
+version: "1.0.1"
 image: ghcr.io/rax85/home-assistant-gcs-backup-addon
 slug: gcs_backup
 name: GCS Archival Snapshot Backup

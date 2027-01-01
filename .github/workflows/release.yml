@@ -62,6 +62,10 @@ jobs:
           profiles = [m.group(1) for line in apparmor.splitlines() if (m := re.match(r"^profile ([^ ]+).*$", line))]
           assert profiles == ["gcs_backup"], f"Expected single profile 'gcs_backup', got {profiles}"
 
+          for img_name in ("gcs_backup/icon.png", "gcs_backup/logo.png"):
+              raw = pathlib.Path(img_name).read_bytes()
+              assert raw.startswith(b"\x89PNG\r\n\x1a\n"), f"{img_name} must be a valid PNG"
+
           is_tag_push = os.environ.get("REF_TYPE") == "tag"
           version = os.environ.get("INPUT_VERSION", "").strip()
           if not version and is_tag_push:
